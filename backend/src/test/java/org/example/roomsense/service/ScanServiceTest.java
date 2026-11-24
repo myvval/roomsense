@@ -2,6 +2,9 @@ package org.example.roomsense.service;
 
 
 import org.example.roomsense.dto.ScanRequest;
+import org.example.roomsense.dto.ScanResponse;
+import org.example.roomsense.entity.AppUser;
+import org.example.roomsense.entity.Reservation;
 import org.example.roomsense.entity.Room;
 import org.example.roomsense.repository.AppUserRepository;
 import org.example.roomsense.repository.ReservationRepository;
@@ -15,6 +18,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
@@ -62,12 +67,8 @@ public class ScanServiceTest {
     @Test
     @DisplayName("Returns 404 when card is not registered")
     public void handleScan_whenCardNotRegistered_throws404() {
-
-
         int roomId = 1;
-
-
-        Room room = new Room("prvni", false);
+        Room room = new Room("testRoom", false);
 
         when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
 
@@ -88,5 +89,70 @@ public class ScanServiceTest {
 
     }
 
+    @Test
+    @DisplayName("Check normalization of card method")
+    public void handleScan_normalizesCardUidBeforeLookup() {
 
+        int roomId = 1;
+        Room room = new Room("testRoom", false);
+
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+
+        ScanRequest scanRequest = new ScanRequest(" CARd _123");
+
+        when(appUserRepository.findByCardUid("CARD_123")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(
+                () -> scanService.handleScan(roomId, scanRequest))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
+                    assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                });
+
+        verify(appUserRepository).findByCardUid("CARD_123");
+        verifyNoInteractions(reservationRepository);
+    }
+
+
+    /* Test 4: Úspěšný Check-in (CONFIRMED $\rightarrow$ ACTIVE)
+     Cíl: Ověřit, že když má uživatel v místnosti rezervaci ve stavu CONFIRMED a pípne kartou
+    , přepne se rezervace do stavu ACTIVE, zapíše se čas příchodu a metoda vrátí odpověď CHECK_IN.*/
+
+    @Test
+    @DisplayName("Check that room status changes from CONFIRMED to ACTIVE after card usage")
+    public void handleScan_CheckThatRoomStatusChanges_FromConfirmedToActiveAfterCardTap() {
+
+        int roomId = 1;
+        Room room = new Room("Room1",false);
+
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+
+        ScanRequest scanRequest = new ScanRequest("CARD_123");
+        AppUser appUser = new AppUser("Name", scanRequest.cardUid());
+        appUser.setId(1);
+
+        when(appUserRepository.findByCardUid(scanRequest.cardUid())).thenReturn(Optional.of(appUser));
+
+        OffsetDateTime startAt = OffsetDateTime.parse("2026-11-24T18:00:00+01:00");
+        OffsetDateTime endAt = OffsetDateTime.parse("2026-11-24T19:00:00+01:00");
+
+        Reservation reservation = new Reservation(room, appUser, startAt, endAt);
+        reservation.setStatusCode("CONFIRMED");
+
+        when(reservationRepository.findCurrentAndUpcomingReservations(
+                eq(roomId)
+                ,any(OffsetDateTime.class)
+                ,any(OffsetDateTime.class)
+                )).thenReturn(List.of(reservation));
+
+        ScanResponse scanResponse = scanService.handleScan(roomId, scanRequest);
+        assertThat(reservation.getCheckedInAt()).isNotNull();
+        assertThat(reservation.getStatusCode()).isEqualTo("ACTIVE");
+        assertThat(scanResponse.action()).isEqualTo("CHECK_IN");
+        assertThat(scanResponse.reservationStatus()).isEqualTo("ACTIVE");
+        assertThat(scanResponse.userId()).isEqualTo(appUser.getId());
+        assertThat(scanResponse.roomId()).isEqualTo(roomId);
+        assertThat(scanResponse.userName()).isEqualTo(appUser.getName());
+
+        verify(reservationRepository).saveAndFlush(reservation);
+    }
 }
