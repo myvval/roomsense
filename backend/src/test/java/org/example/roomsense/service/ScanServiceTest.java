@@ -22,6 +22,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 
+import static java.time.LocalTime.now;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThatThrownBy;
 import static org.mockito.Mockito.*;
@@ -113,10 +114,6 @@ public class ScanServiceTest {
     }
 
 
-    /* Test 4: Úspěšný Check-in (CONFIRMED $\rightarrow$ ACTIVE)
-     Cíl: Ověřit, že když má uživatel v místnosti rezervaci ve stavu CONFIRMED a pípne kartou
-    , přepne se rezervace do stavu ACTIVE, zapíše se čas příchodu a metoda vrátí odpověď CHECK_IN.*/
-
     @Test
     @DisplayName("Check that room status changes from CONFIRMED to ACTIVE after card usage")
     public void handleScan_CheckThatRoomStatusChanges_FromConfirmedToActiveAfterCardTap() {
@@ -155,4 +152,77 @@ public class ScanServiceTest {
 
         verify(reservationRepository).saveAndFlush(reservation);
     }
+
+    @Test
+    @DisplayName("Check that room status changes from ACTIVE to COMPLETED after second card usage")
+    public void handleScan_CheckThatRoomStatusChanges_FromActiveToCompletedSecondCardTap() {
+
+        int roomId = 1;
+        Room room = new Room("Room1", true);
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+        ScanRequest scanRequest = new ScanRequest("CARD_123");
+        AppUser appUser = new AppUser("Name", scanRequest.cardUid());
+        appUser.setId(1);
+
+        when(appUserRepository.findByCardUid("CARD_123")).thenReturn(Optional.of(appUser));
+        OffsetDateTime startAt = OffsetDateTime.now().minusHours(1);
+        OffsetDateTime endAt = OffsetDateTime.now().plusHours(1);
+
+        Reservation reservation = new Reservation(room, appUser, startAt, endAt);
+        reservation.setStatusCode("ACTIVE");
+
+        when(reservationRepository.findCurrentAndUpcomingReservations(
+                eq(roomId),
+                any(OffsetDateTime.class),
+                any(OffsetDateTime.class)
+        )).thenReturn(List.of(reservation));
+        ScanResponse scanResponse = scanService.handleScan(roomId, scanRequest);
+
+        assertThat(scanResponse.action()).isEqualTo("CHECK_OUT");
+        assertThat(scanResponse.reservationStatus()).isEqualTo("COMPLETED");
+        assertThat(reservation.getStatusCode()).isEqualTo("COMPLETED");
+
+        assertThat(reservation.getEndAt()).isEqualTo(reservation.getCheckedOutAt());
+        assertThat(scanResponse.userId()).isEqualTo(appUser.getId());
+        assertThat(scanResponse.roomId()).isEqualTo(roomId);
+        assertThat(scanResponse.userName()).isEqualTo(appUser.getName());
+        verify(reservationRepository).saveAndFlush(reservation);
+    }
+
+    @Test
+    @DisplayName("Check that endAt is not before startAt after early arrival and second card usage")
+    public void handleScan_CheckThatEndAtIsNotBeforeStartAt_AfterEarlyArrivalAndSecondCardUsage() {
+
+        int roomId = 1;
+        Room room = new Room("Room1", true);
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+        ScanRequest scanRequest = new ScanRequest("CARD_123");
+        AppUser appUser = new AppUser("Name", scanRequest.cardUid());
+        appUser.setId(1);
+
+        when(appUserRepository.findByCardUid("CARD_123")).thenReturn(Optional.of(appUser));
+        OffsetDateTime startAt = OffsetDateTime.now().plusMinutes(10);
+        OffsetDateTime endAt = OffsetDateTime.now().plusMinutes(70);
+
+        Reservation reservation = new Reservation(room, appUser, startAt, endAt);
+        reservation.setStatusCode("ACTIVE");
+        reservation.setCheckedInAt(OffsetDateTime.now());
+
+        when(reservationRepository.findCurrentAndUpcomingReservations(
+                eq(roomId),
+                any(OffsetDateTime.class),
+                any(OffsetDateTime.class)
+        )).thenReturn(List.of(reservation));
+
+        ScanResponse scanResponse = scanService.handleScan(roomId, scanRequest);
+        assertThat(reservation.getEndAt()).isAfterOrEqualTo(reservation.getStartAt());
+        assertThat(scanResponse.action()).isEqualTo("CHECK_OUT");
+        assertThat(scanResponse.reservationStatus()).isEqualTo("COMPLETED");
+        verify(reservationRepository).saveAndFlush(reservation);
+
+    }
+
+
+
+
 }

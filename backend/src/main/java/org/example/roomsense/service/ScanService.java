@@ -23,7 +23,7 @@ public class ScanService {
     private final ReservationRepository reservationRepository;
     private final AppUserRepository appUserRepository;
     private final RoomRepository roomRepository;
-
+    private static final int CARD_COOLDOWN_SECONDS = 10;
 
     public ScanService(ReservationRepository reservationRepository, AppUserRepository appUserRepository, RoomRepository roomRepository) {
         this.reservationRepository = reservationRepository;
@@ -33,6 +33,7 @@ public class ScanService {
 
     @Transactional
     public ScanResponse handleScan(Integer roomId, ScanRequest request) {
+
 
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found"));
@@ -49,28 +50,37 @@ public class ScanService {
                 .findFirst();
 
 
-        if (userReservation.isPresent()) {
 
+
+
+        if (userReservation.isPresent()) {
             Reservation reservation = userReservation.get();
             if (reservation.getStatusCode().equals("CONFIRMED")) {
                 reservation.setStatusCode("ACTIVE");
                 reservation.setCheckedInAt(now);
                 Reservation saved = reservationRepository.saveAndFlush(reservation);
 
-                return new ScanResponse("CHECK_IN", appUser.getId(), appUser.getName(), roomId, "ACTIVE", "User checked in successfully.");
+                return new ScanResponse("CHECK_IN", appUser.getId(), appUser.getName(), roomId, "ACTIVE", "User checked in successfully");
 
             } else if (reservation.getStatusCode().equals("ACTIVE")) {
+
+                if(reservation.getCheckedInAt()!=null && reservation.getCheckedInAt().isAfter(now.minusSeconds(CARD_COOLDOWN_SECONDS))) {
+                    return new ScanResponse("IGNORED", appUser.getId(), appUser.getName(), roomId, "ACTIVE", "User is already checked in");
+                }
+
+
                 reservation.setStatusCode("COMPLETED");
                 reservation.setCheckedOutAt(now);
-                reservation.setEndAt(now);
                 reservationRepository.saveAndFlush(reservation);
 
-                return new ScanResponse("CHECK_OUT", appUser.getId(), appUser.getName(), roomId, "COMPLETED", "User checked out successfully.");
+                return new ScanResponse("CHECK_OUT", appUser.getId(), appUser.getName(), roomId, "COMPLETED", "User checked out successfully");
 
             } else {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Reservation is not in a scannable state");
             }
         } else {
+
+
             if (!upcomingReservations.isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Room is currently in use");
             }
@@ -80,7 +90,7 @@ public class ScanService {
             newReservation.setCheckedInAt(now);
             Reservation saved = reservationRepository.saveAndFlush(newReservation);
 
-            return new ScanResponse("AD_HOC", appUser.getId(), appUser.getName(), roomId, "ACTIVE", "Ad-hoc reservation created successfully.");
+            return new ScanResponse("AD_HOC", appUser.getId(), appUser.getName(), roomId, "ACTIVE", "Ad-hoc reservation created successfully");
         }
     }
 
