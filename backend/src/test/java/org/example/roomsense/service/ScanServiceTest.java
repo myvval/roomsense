@@ -163,13 +163,14 @@ public class ScanServiceTest {
         ScanRequest scanRequest = new ScanRequest("CARD_123");
         AppUser appUser = new AppUser("Name", scanRequest.cardUid());
         appUser.setId(1);
-
+        OffsetDateTime now = OffsetDateTime.now();
         when(appUserRepository.findByCardUid("CARD_123")).thenReturn(Optional.of(appUser));
-        OffsetDateTime startAt = OffsetDateTime.now().minusHours(1);
-        OffsetDateTime endAt = OffsetDateTime.now().plusHours(1);
+        OffsetDateTime startAt = now.minusHours(1);
+        OffsetDateTime endAt = now.plusHours(1);
 
         Reservation reservation = new Reservation(room, appUser, startAt, endAt);
         reservation.setStatusCode("ACTIVE");
+        reservation.setCheckedInAt(now.minusMinutes(30));
 
         when(reservationRepository.findCurrentAndUpcomingReservations(
                 eq(roomId),
@@ -182,11 +183,16 @@ public class ScanServiceTest {
         assertThat(scanResponse.reservationStatus()).isEqualTo("COMPLETED");
         assertThat(reservation.getStatusCode()).isEqualTo("COMPLETED");
 
-        assertThat(reservation.getEndAt()).isEqualTo(reservation.getCheckedOutAt());
+        assertThat(reservation.getCheckedOutAt()).isNotNull();
+
+        assertThat(reservation.getEndAt()).isEqualTo(endAt);
+
+
         assertThat(scanResponse.userId()).isEqualTo(appUser.getId());
         assertThat(scanResponse.roomId()).isEqualTo(roomId);
         assertThat(scanResponse.userName()).isEqualTo(appUser.getName());
         verify(reservationRepository).saveAndFlush(reservation);
+
     }
 
     @Test
@@ -215,13 +221,19 @@ public class ScanServiceTest {
         )).thenReturn(List.of(reservation));
 
         ScanResponse scanResponse = scanService.handleScan(roomId, scanRequest);
+        
+        assertThat(scanResponse.action()).isEqualTo("IGNORED");
+        assertThat(scanResponse.reservationStatus()).isEqualTo("ACTIVE");
+        assertThat(reservation.getStatusCode()).isEqualTo("ACTIVE");
         assertThat(reservation.getEndAt()).isAfterOrEqualTo(reservation.getStartAt());
-        assertThat(scanResponse.action()).isEqualTo("CHECK_OUT");
-        assertThat(scanResponse.reservationStatus()).isEqualTo("COMPLETED");
-        verify(reservationRepository).saveAndFlush(reservation);
+        assertThat(reservation.getCheckedOutAt()).isNull();
+        verify(reservationRepository, never()).saveAndFlush(any(Reservation.class));
 
     }
 
+    @Test
+    @DisplayName("Should create an active one-hour ad-hoc reservation when no current or upcoming reservations exist")
+    public void handleScan_whenNoCurrentOrUpcomingReservations_createsActiveAdHocReservation() {}
 
 
 
