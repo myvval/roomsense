@@ -1,6 +1,7 @@
 package org.example.roomsense.service;
 
 
+import net.bytebuddy.pool.TypePool;
 import org.example.roomsense.dto.ScanRequest;
 import org.example.roomsense.dto.ScanResponse;
 import org.example.roomsense.entity.AppUser;
@@ -12,6 +13,7 @@ import org.example.roomsense.repository.RoomRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -69,7 +71,7 @@ public class ScanServiceTest {
     @DisplayName("Returns 404 when card is not registered")
     public void handleScan_whenCardNotRegistered_throws404() {
         int roomId = 1;
-        Room room = new Room("testRoom", false);
+        Room room = new Room("testRoom", true);
 
         when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
 
@@ -95,7 +97,7 @@ public class ScanServiceTest {
     public void handleScan_normalizesCardUidBeforeLookup() {
 
         int roomId = 1;
-        Room room = new Room("testRoom", false);
+        Room room = new Room("testRoom", true);
 
         when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
 
@@ -119,7 +121,7 @@ public class ScanServiceTest {
     public void handleScan_CheckThatRoomStatusChanges_FromConfirmedToActiveAfterCardTap() {
 
         int roomId = 1;
-        Room room = new Room("Room1",false);
+        Room room = new Room("Room1",true);
 
         when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
 
@@ -221,7 +223,7 @@ public class ScanServiceTest {
         )).thenReturn(List.of(reservation));
 
         ScanResponse scanResponse = scanService.handleScan(roomId, scanRequest);
-        
+
         assertThat(scanResponse.action()).isEqualTo("IGNORED");
         assertThat(scanResponse.reservationStatus()).isEqualTo("ACTIVE");
         assertThat(reservation.getStatusCode()).isEqualTo("ACTIVE");
@@ -233,8 +235,135 @@ public class ScanServiceTest {
 
     @Test
     @DisplayName("Should create an active one-hour ad-hoc reservation when no current or upcoming reservations exist")
-    public void handleScan_whenNoCurrentOrUpcomingReservations_createsActiveAdHocReservation() {}
+    public void handleScan_whenNoCurrentOrUpcomingReservations_createsActiveAdHocReservation() {
+        int roomId = 1;
+        Room room = new Room("Room1", true);
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+        ScanRequest scanRequest = new ScanRequest("CARD_123");
+        AppUser appUser = new AppUser("Name", scanRequest.cardUid());
+        appUser.setId(1);
 
+        when(appUserRepository.findByCardUid("CARD_123")).thenReturn(Optional.of(appUser));
+
+        when(reservationRepository.findCurrentAndUpcomingReservations(
+                eq(roomId),
+                any(OffsetDateTime.class),
+                any(OffsetDateTime.class)
+        )).thenReturn(List.of());
+
+        ScanResponse scanResponse = scanService.handleScan(roomId, scanRequest);
+        ArgumentCaptor<Reservation> captor = ArgumentCaptor.forClass(Reservation.class);
+
+        verify(reservationRepository).saveAndFlush(captor.capture());
+        Reservation savedReservation = captor.getValue();
+
+        assertThat(scanResponse.action()).isEqualTo("AD_HOC");
+        assertThat(scanResponse.reservationStatus()).isEqualTo("ACTIVE");
+        assertThat(scanResponse.userId()).isEqualTo(appUser.getId());
+        assertThat(scanResponse.roomId()).isEqualTo(roomId);
+        assertThat(scanResponse.userName()).isEqualTo(appUser.getName());
+
+        assertThat(savedReservation.getStatusCode()).isEqualTo("ACTIVE");
+        assertThat(savedReservation.getId()).isNull();
+        assertThat(savedReservation.getAppUser().getId()).isEqualTo(appUser.getId());
+        assertThat(savedReservation.getAppUser().getName()).isEqualTo(appUser.getName());
+        assertThat(savedReservation.getCheckedInAt()).isNotNull();
+        assertThat(savedReservation.getEndAt()).isEqualTo(savedReservation.getStartAt().plusHours(1));
+
+    }
+
+    @Test
+    @DisplayName("Returns 409 when room has current or upcoming reservation by another user")
+    public void handleScan_whenRoomReservedByAnotherUser_throws409() {
+        int roomId = 1;
+        Room room = new Room("Room1", true);
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+        ScanRequest scanRequest = new ScanRequest("CARD_1");
+        AppUser appUser1 = new AppUser("Name", scanRequest.cardUid());
+        appUser1.setId(1);
+        when(appUserRepository.findByCardUid("CARD_1")).thenReturn(Optional.of(appUser1));
+
+        AppUser appUser2 = new AppUser("Name", "CARD_2");
+        appUser2.setId(2);
+
+        OffsetDateTime startAt = OffsetDateTime.now().plusMinutes(10);
+        OffsetDateTime endAt = OffsetDateTime.now().plusMinutes(70);
+
+        Reservation reservation = new Reservation(room, appUser2, startAt, endAt);
+        reservation.setStatusCode("ACTIVE");
+        reservation.setCheckedInAt(OffsetDateTime.now());
+
+        when(reservationRepository.findCurrentAndUpcomingReservations(
+                eq(roomId),
+                any(OffsetDateTime.class),
+                any(OffsetDateTime.class)
+        )).thenReturn(List.of(reservation));
+
+        assertThatThrownBy(
+                () -> scanService.handleScan(roomId, scanRequest))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
+                    assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                });
+
+        verify(reservationRepository, never()).saveAndFlush(any(Reservation.class));
+    }
+
+    @Test
+    @DisplayName("Returns 409 on early check-in when another user is still active in the room")
+    public void handleScan_whenEarlyCheckInWhileAnotherUserIsActive_throws409() {
+        int roomId = 1;
+        Room room = new Room("Room1", true);
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+        ScanRequest scanRequest = new ScanRequest("CARD_1");
+        AppUser appUser1 = new AppUser("Name", scanRequest.cardUid());
+        appUser1.setId(1);
+        when(appUserRepository.findByCardUid("CARD_1")).thenReturn(Optional.of(appUser1));
+        Reservation reservation1 = new Reservation(
+                room, appUser1, OffsetDateTime.now().plusMinutes(10), OffsetDateTime.now().plusMinutes(70)
+        );
+        reservation1.setStatusCode("CONFIRMED");
+
+
+        AppUser appUser2 = new AppUser("Name", "CARD_2");
+        appUser2.setId(2);
+        Reservation reservation2 = new Reservation(
+                room, appUser2, OffsetDateTime.now().minusMinutes(50), OffsetDateTime.now().plusMinutes(10)
+        );
+        reservation2.setStatusCode("ACTIVE");
+        reservation2.setCheckedInAt(OffsetDateTime.now());
+
+        when(reservationRepository.findCurrentAndUpcomingReservations(
+                eq(roomId),
+                any(OffsetDateTime.class),
+                any(OffsetDateTime.class)
+        )).thenReturn(List.of(reservation1, reservation2));
+
+        assertThatThrownBy(
+                () -> scanService.handleScan(roomId, scanRequest))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
+                    assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                });
+
+        verify(reservationRepository, never()).saveAndFlush(any(Reservation.class));
+    }
+
+    @Test
+    @DisplayName("Returns 409 when room is inactive")
+    public void handleScan_whenRoomIsInactive_throws409() {
+        int roomId = 1;
+        Room room = new Room("Room1", false);
+        room.setId(roomId);
+        when(roomRepository.findById(roomId)).thenReturn(Optional.of(room));
+
+        ScanRequest scanRequest = new ScanRequest("CARD_1");
+        assertThatThrownBy(
+                () -> scanService.handleScan(roomId, scanRequest))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
+                    assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                });
+
+        verifyNoInteractions(reservationRepository, appUserRepository);
+    }
 
 
 }

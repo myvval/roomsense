@@ -37,6 +37,9 @@ public class ScanService {
 
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found"));
+        if(!Boolean.TRUE.equals(room.isActive())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Room is not active");
+        }
 
         AppUser appUser = appUserRepository.findByCardUid(cleanString(request.cardUid()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User with that card not found"));
@@ -56,6 +59,11 @@ public class ScanService {
         if (userReservation.isPresent()) {
             Reservation reservation = userReservation.get();
             if (reservation.getStatusCode().equals("CONFIRMED")) {
+                if(upcomingReservations.stream().anyMatch(other ->!other.getAppUser().getId().equals(appUser.getId()))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "User with that card already exists");
+                }
+
+
                 reservation.setStatusCode("ACTIVE");
                 reservation.setCheckedInAt(now);
                 Reservation saved = reservationRepository.saveAndFlush(reservation);
