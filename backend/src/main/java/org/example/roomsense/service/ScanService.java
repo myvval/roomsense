@@ -60,7 +60,7 @@ public class ScanService {
             Reservation reservation = userReservation.get();
             if (reservation.getStatusCode().equals("CONFIRMED")) {
                 if(upcomingReservations.stream().anyMatch(other ->!other.getAppUser().getId().equals(appUser.getId()))) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "User with that card already exists");
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Room is currently occupied by another user");
                 }
 
 
